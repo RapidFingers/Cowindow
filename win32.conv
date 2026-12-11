@@ -198,12 +198,8 @@ proc GetModuleHandleW*(name: pointer): pointer
   {.dynlib: "kernel32.dll", importc: "GetModuleHandleW", cdecl.}
 proc GetTickCount*(): uint32
   {.dynlib: "kernel32.dll", importc: "GetTickCount", cdecl.}
-proc MultiByteToWideChar*(cp: uint32, flags: uint32, src: pointer, srcLen: int32,
-                         dst: pointer, dstLen: int32): int32
-  {.dynlib: "kernel32.dll", importc: "MultiByteToWideChar", cdecl.}
-proc WideCharToMultiByte*(cp: uint32, flags: uint32, src: pointer, srcLen: int32,
-                         dst: pointer, dstLen: int32): int32
-  {.dynlib: "kernel32.dll", importc: "WideCharToMultiByte", cdecl.}
+proc lstrlenW*(s: pointer): int32
+  {.dynlib: "kernel32.dll", importc: "lstrlenW", cdecl.}
 proc GlobalAlloc*(flags: uint32, bytes: uint64): pointer
   {.dynlib: "kernel32.dll", importc: "GlobalAlloc", cdecl.}
 proc GlobalLock*(mem: pointer): pointer

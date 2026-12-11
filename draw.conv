@@ -39,31 +39,31 @@ proc line*(dc: pointer, x1: int32, y1: int32, x2: int32, y2: int32,
 
 proc text*(dc: pointer, x: int32, y: int32, s: string, c: Color): !void {.propagate.} =
   let a = cAllocator()
-  let w = toWide(a, s)
-  defer: freeWide(a, w)
+  var w = toWide(a, s)
+  defer: freeWide(w)
   discard SetTextColor(dc, colorRef(c))
   discard SetBkMode(dc, TRANSPARENT)
-  discard TextOutW(dc, x, y, w.data, w.units)
+  discard TextOutW(dc, x, y, data(w), int32(w.len))
 
 proc textWidth*(dc: pointer, s: string): !int32 {.propagate.} =
   let a = cAllocator()
-  let w = toWide(a, s)
-  defer: freeWide(a, w)
+  var w = toWide(a, s)
+  defer: freeWide(w)
   var size = SIZE()
-  discard GetTextExtentPoint32W(dc, w.data, w.units, addr size)
+  discard GetTextExtentPoint32W(dc, data(w), int32(w.len), addr size)
   return size.cx
 
 proc createFont*(size: int32, bold: bool): !pointer {.propagate.} =
   ## Шрифт Segoe UI заданного размера. Владелец — вызывающий:
   ## освобождает `deleteFont`.
   let a = cAllocator()
-  let face = toWide(a, "Segoe UI")
-  defer: freeWide(a, face)
+  var face = toWide(a, "Segoe UI")
+  defer: freeWide(face)
   var weight = FW_NORMAL
   if bold:
     weight = FW_BOLD
   return CreateFontW(int32(0) - size, 0, 0, 0, weight, 0, 0, 0,
-                     DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, face.data)
+                     DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, data(face))
 
 proc useFont*(dc: pointer, font: pointer): pointer =
   ## Выбирает шрифт в DC и возвращает прежний — его возвращают обратно.

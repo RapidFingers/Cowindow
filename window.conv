@@ -8,7 +8,6 @@
 ## процедура не зависит от модульного состояния.
 
 import core/mem
-import core/string
 import types
 import wide
 import win32
@@ -377,10 +376,10 @@ proc createWindow(title: string, width: int32, height: int32,
   st.closeRequested = false
 
   let hInst = GetModuleHandleW(nullPointer())
-  let cls = try toWide(a, "CowindowClass")
-  defer: freeWide(a, cls)
-  let titleW = try toWide(a, title)
-  defer: freeWide(a, titleW)
+  var cls = try toWide(a, "CowindowClass")
+  defer: freeWide(cls)
+  var titleW = try toWide(a, title)
+  defer: freeWide(titleW)
 
   var wc = WNDCLASSEXW()
   wc.cbSize = uint32(sizeof(WNDCLASSEXW))
@@ -389,14 +388,14 @@ proc createWindow(title: string, width: int32, height: int32,
   wc.hInstance = hInst
   wc.hCursor = LoadCursorW(nullPointer(), cast[pointer](int64(IDC_ARROW)))
   wc.hbrBackground = nullPointer()
-  wc.lpszClassName = cls.data
+  wc.lpszClassName = data(cls)
   discard RegisterClassExW(addr wc)
 
   var style = WS_OVERLAPPEDWINDOW + WS_VISIBLE
   if borderless:
     style = style - WS_CAPTION
 
-  let hwnd = CreateWindowExW(0, cls.data, titleW.data, style,
+  let hwnd = CreateWindowExW(0, data(cls), data(titleW), style,
                              100, 100, width, height,
                              nullPointer(), nullPointer(), hInst,
                              nullPointer())
@@ -556,9 +555,9 @@ proc setTitle*(w: Window, title: string): !void {.propagate.} =
   if isNull(w.hwnd):
     return
   let a = cAllocator()
-  let t = try toWide(a, title)
-  defer: freeWide(a, t)
-  discard SetWindowTextW(w.hwnd, t.data)
+  var t = try toWide(a, title)
+  defer: freeWide(t)
+  discard SetWindowTextW(w.hwnd, data(t))
 
 proc centerWindow*(w: Window): void =
   ## Центр рабочего стола монитора, а не экрана: панель задач не должна
@@ -710,14 +709,7 @@ proc typedText*(a: Allocator, w: Window): !string {.propagate.} =
   if w.state.charCount <= 0:
     return ""
   let units = w.state.charCount
-  let cap = int(units) * 4 + 1
-  let raw = allocZeroedBytes(a, cap)
-  defer: freeBytes(a, raw, cap)
-  let n = WideCharToMultiByte(65001, 0, addr w.state.chars[0], units,
-                              raw, int32(cap))
-  if n <= 0:
-    return ""
-  return fromCStringLen(a, cast[pointer](raw), int(n))
+  return fromUnits(a, addr w.state.chars[0], units)
 
 proc tickCount*(): uint32 =
   return GetTickCount()

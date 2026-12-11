@@ -1,56 +1,41 @@
 {.profile: system.}
 
-## UTF-8 (string Convulsions) <-> UTF-16 (W-функции Win32).
+## Мост к core/wstring для Win32.
 ##
-## Широкие буферы живут недолго: создали, отдали в Win32, освободили.
-## Поэтому пара toWide/freeWide хранит и размер — освобождение не должно
-## угадывать длину.
+## Сами преобразования UTF-8/UTF-16 делает stdlib (`toWString`/`toString`),
+## здесь остаётся только то, чего ему не хватает для W-функций: указатель
+## на NUL-терминированные code units и обёртка чужого буфера (буфер
+## обмена, диалог) в wstring без копирования.
 
 import core/mem
-import core/string
-import win32
+import core/wstring
 
 type
   Wide* = object
-    ## UTF-16-строка с завершающим нулём. `bytes` — размер выделения,
-    ## `units` — длина без нуля.
-    data*: ptr uint16
-    bytes*: int
-    units*: int32
+    ## Раскладка cvn_wstring: ptr, len, cap, alloc. Нужна, чтобы завернуть
+    ## готовый буфер Win32 в wstring для `toString`.
+    buf*: pointer
+    len*: int64
+    cap*: int64
+    alloc*: Allocator
 
-proc toWide*(a: Allocator, s: string): !Wide {.propagate.} =
-  ## Копирует UTF-8-строку в UTF-16. Пустая строка даёт буфер из одного
-  ## нуля: Win32 принимает его как пустой текст.
-  let cap = s.len + 1
-  let bytes = cap * 2
-  let raw = allocZeroedBytes(a, bytes)
-  let p = cast[ptr uint16](raw)
-  var units: int32 = 0
-  if s.len > 0:
-    units = MultiByteToWideChar(65001, 0, toCString(s), int32(s.len), p,
-                                int32(cap))
-  return Wide(data: p, bytes: bytes, units: units)
+proc data*(w: var wstring): pointer =
+  ## Указатель на code units: первое поле cvn_wstring (ptr, len, cap, alloc).
+  let pp = cast[ptr pointer](addr w)
+  return pp[]
 
-proc freeWide*(a: Allocator, w: Wide): void =
-  if w.bytes > 0:
-    freeBytes(a, cast[ptr char](w.data), w.bytes)
+proc toWide*(a: Allocator, s: string): !wstring {.propagate.} =
+  ## UTF-8 -> UTF-16 средствами stdlib.
+  return toWString(a, s)
 
-proc fromWide*(a: Allocator, p: ptr uint16, units: int32): !string {.propagate.} =
-  ## Копирует `units` UTF-16-слов в новую UTF-8-строку.
+proc freeWide*(w: var wstring): void =
+  w.destroy()
+
+proc fromUnits*(a: Allocator, p: pointer, units: int32): !string {.propagate.} =
+  ## UTF-16-буфер Win32 -> UTF-8. Буфер не копируется и не освобождается:
+  ## вызывающий владеет им (GlobalUnlock, диалог, состояние окна).
   if units <= 0:
     return ""
-  let cap = int(units) * 4 + 1
-  let raw = allocZeroedBytes(a, cap)
-  defer: freeBytes(a, raw, cap)
-  let n = WideCharToMultiByte(65001, 0, p, units, raw, int32(cap))
-  if n <= 0:
-    return ""
-  return fromCStringLen(a, cast[pointer](raw), int(n))
-
-proc wideLen*(p: ptr uint16): int32 =
-  ## Длина строки с завершающим нулём. Нужна буферу обмена: там размер
-  ## заранее неизвестен.
-  var i: int32 = 0
-  while ptrAt[uint16](cast[pointer](p), int(i)) != 0:
-    i = i + 1
-  return i
+  var h = Wide(buf: p, len: int64(units), cap: (int64(units) + 1) * 2, alloc: a)
+  let w = cast[wstring](h)
+  return toString(a, w)

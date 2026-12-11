@@ -26,7 +26,7 @@ NimWindow — тонкий слой над Win32: окно, ввод, курсо
 | `draw.conv` | GDI: заливка, рамка, линия, текст, шрифт |
 | `clipboard.conv` | текст в буфере обмена (UTF-16 ↔ UTF-8) |
 | `dialog.conv` | «Открыть» и «Сохранить как» (comdlg32) |
-| `wide.conv` | UTF-8 ↔ UTF-16 |
+| `wide.conv` | мост к `core/wstring`: указатель на code units и обёртка буферов Win32 |
 | `win32.conv` | объявления Win32 (`dynlib`, без `-luser32`) |
 
 ## Сборка

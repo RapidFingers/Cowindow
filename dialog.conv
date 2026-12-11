@@ -6,7 +6,6 @@
 ## панель и сетевые пути, а библиотеке — только готовый путь.
 
 import core/mem
-import core/string
 import types
 import wide
 import win32
@@ -17,69 +16,76 @@ const
 
 proc buildFilter(a: Allocator, name: string, pattern: string): !Wide {.propagate.} =
   ## Строка фильтра Win32: «Имя\0маска\0\0». Внутри есть NUL, поэтому
-  ## обычная строка не подходит — собираем широкий буфер вручную.
+  ## обычная строка не подходит — собираем широкий буфер из готовых
+  ## wstring, не трогая кодирование.
   var fname = name
   var fpat = pattern
   if fname.len == 0 or fpat.len == 0:
     fname = "Все файлы (*.*)"
     fpat = "*.*"
-  let nw = toWide(a, fname)
-  defer: freeWide(a, nw)
-  let pw = toWide(a, fpat)
-  defer: freeWide(a, pw)
+  var nw = toWide(a, fname)
+  defer: freeWide(nw)
+  var pw = toWide(a, fpat)
+  defer: freeWide(pw)
 
-  let units = int(nw.units) + int(pw.units) + 3
+  let units = int(nw.len) + int(pw.len) + 3
   let bytes = units * 2
   let raw = allocZeroedBytes(a, bytes)
   let p = cast[ptr uint16](raw)
 
   var i = 0
-  while i < int(nw.units):
-    ptrSet[uint16](cast[pointer](p), i, ptrAt[uint16](cast[pointer](nw.data), i))
+  while i < int(nw.len):
+    ptrSet[uint16](cast[pointer](p), i, ptrAt[uint16](data(nw), i))
     i = i + 1
   i = 0
-  while i < int(pw.units):
-    ptrSet[uint16](cast[pointer](p), int(nw.units) + 1 + i,
-                   ptrAt[uint16](cast[pointer](pw.data), i))
+  while i < int(pw.len):
+    ptrSet[uint16](cast[pointer](p), int(nw.len) + 1 + i,
+                   ptrAt[uint16](data(pw), i))
     i = i + 1
-  return Wide(data: p, bytes: bytes, units: 0)
+  return Wide(buf: p, len: int64(units), cap: int64(bytes), alloc: a)
 
 proc showDialog(owner: Window, title: string, defaultName: string,
                 filterName: string, filterPattern: string,
                 defaultExt: string, save: bool): string =
   let a = cAllocator()
 
-  let t = toWide(a, title) catch:
+  var t = toWide(a, title) catch:
     else => return ""
-  defer: freeWide(a, t)
+  defer: freeWide(t)
 
-  let ext = toWide(a, defaultExt) catch:
+  var ext = toWide(a, defaultExt) catch:
     else => return ""
-  defer: freeWide(a, ext)
+  defer: freeWide(ext)
 
   let filt = buildFilter(a, filterName, filterPattern) catch:
     else => return ""
-  defer: freeWide(a, filt)
+  defer: freeBytes(a, cast[ptr char](filt.buf), int(filt.cap))
 
   let fileBytes = FILE_UNITS * 2
   let rawFile = allocZeroedBytes(a, fileBytes) catch:
     else => return ""
   defer: freeBytes(a, rawFile, fileBytes)
   let fb = cast[ptr uint16](rawFile)
-  if defaultName.len > 0:
-    discard MultiByteToWideChar(65001, 0, toCString(defaultName),
-                                int32(defaultName.len), fb,
-                                int32(FILE_UNITS - 1))
+
+  # Имя по умолчанию диалог читает из того же буфера, куда положит путь.
+  var dn = toWide(a, defaultName) catch:
+    else => return ""
+  defer: freeWide(dn)
+  if int(dn.len) > 0:
+    var i = 0
+    while i < int(dn.len) and i < FILE_UNITS - 1:
+      ptrSet[uint16](cast[pointer](fb), i, ptrAt[uint16](data(dn), i))
+      i = i + 1
 
   var ofn = OPENFILENAMEW()
   ofn.lStructSize = uint32(sizeof(OPENFILENAMEW))
   ofn.hwndOwner = owner.hwnd
-  ofn.lpstrFilter = filt.data
+  ofn.lpstrFilter = filt.buf
   ofn.nFilterIndex = 1
   ofn.lpstrFile = fb
   ofn.nMaxFile = uint32(FILE_UNITS)
-  ofn.lpstrTitle = t.data
-  ofn.lpstrDefExt = ext.data
+  ofn.lpstrTitle = data(t)
+  ofn.lpstrDefExt = data(ext)
   var flags = OFN_EXPLORER + OFN_NOCHANGEDIR + OFN_PATHMUSTEXIST
   if save:
     flags = flags + OFN_OVERWRITEPROMPT
@@ -94,10 +100,10 @@ proc showDialog(owner: Window, title: string, defaultName: string,
     ok = GetOpenFileNameW(addr ofn)
   if ok == 0:
     return ""
-  let n = wideLen(fb)
+  let n = lstrlenW(fb)
   if n <= 0:
     return ""
-  return fromWide(a, fb, n) catch:
+  return fromUnits(a, fb, n) catch:
     else => return ""
 
 proc openFileDialog*(owner: Window, title: string, filterName: string,
