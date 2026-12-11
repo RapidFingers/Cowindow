@@ -1,0 +1,56 @@
+{.profile: system.}
+
+## Платформенно-независимые типы Cowindow.
+
+type
+  Color* = object
+    ## Цвет в sRGB; в COLORREF GDI превращается `colorRef`.
+    r*: uint8
+    g*: uint8
+    b*: uint8
+
+  Point* = object
+    x*: int32
+    y*: int32
+
+  Rect* = object
+    ## Прямоугольник в координатах клиентской области: правый и нижний
+    ## края не входят в него (как RECT в Win32).
+    left*: int32
+    top*: int32
+    right*: int32
+    bottom*: int32
+
+  MouseCursor* = enum
+    ## Форма курсора. Как её показать, решает бэкенд.
+    mcArrow
+    mcIbeam
+    mcHand
+    mcCross
+    mcSizeH
+    mcSizeV
+    mcSizeAll
+
+  FileFilter* = object
+    ## Строка фильтра системного диалога файла.
+    name*: string
+    pattern*: string
+
+proc rgb*(r: uint8, g: uint8, b: uint8): Color =
+  return Color(r: r, g: g, b: b)
+
+proc rect*(x: int32, y: int32, w: int32, h: int32): Rect =
+  return Rect(left: x, top: y, right: x + w, bottom: y + h)
+
+proc width*(r: Rect): int32 =
+  return r.right - r.left
+
+proc height*(r: Rect): int32 =
+  return r.bottom - r.top
+
+proc contains*(r: Rect, p: Point): bool =
+  return p.x >= r.left and p.x < r.right and p.y >= r.top and p.y < r.bottom
+
+proc colorRef*(c: Color): uint32 =
+  ## COLORREF: 0x00BBGGRR — порядок обратен привычному RGB.
+  return uint32(int32(c.r)) + uint32(int32(c.g)) * 256 + uint32(int32(c.b)) * 65536

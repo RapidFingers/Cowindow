@@ -1,0 +1,56 @@
+{.profile: system.}
+
+## UTF-8 (string Convulsions) <-> UTF-16 (W-функции Win32).
+##
+## Широкие буферы живут недолго: создали, отдали в Win32, освободили.
+## Поэтому пара toWide/freeWide хранит и размер — освобождение не должно
+## угадывать длину.
+
+import core/mem
+import core/string
+import win32
+
+type
+  Wide* = object
+    ## UTF-16-строка с завершающим нулём. `bytes` — размер выделения,
+    ## `units` — длина без нуля.
+    data*: ptr uint16
+    bytes*: int
+    units*: int32
+
+proc toWide*(a: Allocator, s: string): !Wide {.propagate.} =
+  ## Копирует UTF-8-строку в UTF-16. Пустая строка даёт буфер из одного
+  ## нуля: Win32 принимает его как пустой текст.
+  let cap = s.len + 1
+  let bytes = cap * 2
+  let raw = allocZeroedBytes(a, bytes)
+  let p = cast[ptr uint16](raw)
+  var units: int32 = 0
+  if s.len > 0:
+    units = MultiByteToWideChar(65001, 0, toCString(s), int32(s.len), p,
+                                int32(cap))
+  return Wide(data: p, bytes: bytes, units: units)
+
+proc freeWide*(a: Allocator, w: Wide): void =
+  if w.bytes > 0:
+    freeBytes(a, cast[ptr char](w.data), w.bytes)
+
+proc fromWide*(a: Allocator, p: ptr uint16, units: int32): !string {.propagate.} =
+  ## Копирует `units` UTF-16-слов в новую UTF-8-строку.
+  if units <= 0:
+    return ""
+  let cap = int(units) * 4 + 1
+  let raw = allocZeroedBytes(a, cap)
+  defer: freeBytes(a, raw, cap)
+  let n = WideCharToMultiByte(65001, 0, p, units, raw, int32(cap))
+  if n <= 0:
+    return ""
+  return fromCStringLen(a, cast[pointer](raw), int(n))
+
+proc wideLen*(p: ptr uint16): int32 =
+  ## Длина строки с завершающим нулём. Нужна буферу обмена: там размер
+  ## заранее неизвестен.
+  var i: int32 = 0
+  while ptrAt[uint16](cast[pointer](p), int(i)) != 0:
+    i = i + 1
+  return i

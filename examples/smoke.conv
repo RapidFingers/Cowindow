@@ -1,0 +1,35 @@
+{.profile: system.}
+
+## Короткая проверка Cowindow: окно создаётся, кадр рисуется, цикл
+## сообщений закрывает его по таймеру. Годится для CI и для проверки
+## после пересборки библиотеки.
+
+import core/io
+import core/mem
+import cowindow
+
+proc main(): !void {.propagate.} =
+  var win = newBorderlessWindow("Cowindow smoke", 480, 320)
+  win.centerWindow()
+
+  var frames = 0
+  let start = int(tickCount())
+  while waitEvents(win, 16):
+    let dc = beginFrame(win)
+    if not isNull(dc):
+      fillRect(dc, 0, 0, win.clientWidth(), win.clientHeight(),
+               rgb(18, 20, 26))
+      fillRect(dc, 24, 24, 120, 4, rgb(86, 156, 255))
+      text(dc, 24, 44, "Cowindow smoke", rgb(240, 243, 250))
+      endFrame(win)
+      frames = frames + 1
+    if int(tickCount()) - start > 700:
+      win.requestClose()
+
+  let cw = int(win.clientWidth())
+  let ch = int(win.clientHeight())
+  win.closeWindow()
+  if frames == 0:
+    try fail[void](error.Invalid, "no frame was drawn")
+  try print("smoke-ok frames={} size={}x{}", frames, cw, ch)
+  try println("")

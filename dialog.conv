@@ -1,0 +1,114 @@
+{.profile: system.}
+
+## Системные диалоги «Открыть» и «Сохранить как» (comdlg32).
+##
+## Свой диалог не рисуем: пользователю нужны «Недавние места», боковая
+## панель и сетевые пути, а библиотеке — только готовый путь.
+
+import core/mem
+import core/string
+import types
+import wide
+import win32
+import window
+
+const
+  FILE_UNITS = 32768
+
+proc buildFilter(a: Allocator, name: string, pattern: string): !Wide {.propagate.} =
+  ## Строка фильтра Win32: «Имя\0маска\0\0». Внутри есть NUL, поэтому
+  ## обычная строка не подходит — собираем широкий буфер вручную.
+  var fname = name
+  var fpat = pattern
+  if fname.len == 0 or fpat.len == 0:
+    fname = "Все файлы (*.*)"
+    fpat = "*.*"
+  let nw = toWide(a, fname)
+  defer: freeWide(a, nw)
+  let pw = toWide(a, fpat)
+  defer: freeWide(a, pw)
+
+  let units = int(nw.units) + int(pw.units) + 3
+  let bytes = units * 2
+  let raw = allocZeroedBytes(a, bytes)
+  let p = cast[ptr uint16](raw)
+
+  var i = 0
+  while i < int(nw.units):
+    ptrSet[uint16](cast[pointer](p), i, ptrAt[uint16](cast[pointer](nw.data), i))
+    i = i + 1
+  i = 0
+  while i < int(pw.units):
+    ptrSet[uint16](cast[pointer](p), int(nw.units) + 1 + i,
+                   ptrAt[uint16](cast[pointer](pw.data), i))
+    i = i + 1
+  return Wide(data: p, bytes: bytes, units: 0)
+
+proc showDialog(owner: Window, title: string, defaultName: string,
+                filterName: string, filterPattern: string,
+                defaultExt: string, save: bool): string =
+  let a = cAllocator()
+
+  let t = toWide(a, title) catch:
+    else => return ""
+  defer: freeWide(a, t)
+
+  let ext = toWide(a, defaultExt) catch:
+    else => return ""
+  defer: freeWide(a, ext)
+
+  let filt = buildFilter(a, filterName, filterPattern) catch:
+    else => return ""
+  defer: freeWide(a, filt)
+
+  let fileBytes = FILE_UNITS * 2
+  let rawFile = allocZeroedBytes(a, fileBytes) catch:
+    else => return ""
+  defer: freeBytes(a, rawFile, fileBytes)
+  let fb = cast[ptr uint16](rawFile)
+  if defaultName.len > 0:
+    discard MultiByteToWideChar(65001, 0, toCString(defaultName),
+                                int32(defaultName.len), fb,
+                                int32(FILE_UNITS - 1))
+
+  var ofn = OPENFILENAMEW()
+  ofn.lStructSize = uint32(sizeof(OPENFILENAMEW))
+  ofn.hwndOwner = owner.hwnd
+  ofn.lpstrFilter = filt.data
+  ofn.nFilterIndex = 1
+  ofn.lpstrFile = fb
+  ofn.nMaxFile = uint32(FILE_UNITS)
+  ofn.lpstrTitle = t.data
+  ofn.lpstrDefExt = ext.data
+  var flags = OFN_EXPLORER + OFN_NOCHANGEDIR + OFN_PATHMUSTEXIST
+  if save:
+    flags = flags + OFN_OVERWRITEPROMPT
+  else:
+    flags = flags + OFN_FILEMUSTEXIST
+  ofn.flags = flags
+
+  var ok: int32 = 0
+  if save:
+    ok = GetSaveFileNameW(addr ofn)
+  else:
+    ok = GetOpenFileNameW(addr ofn)
+  if ok == 0:
+    return ""
+  let n = wideLen(fb)
+  if n <= 0:
+    return ""
+  return fromWide(a, fb, n) catch:
+    else => return ""
+
+proc openFileDialog*(owner: Window, title: string, filterName: string,
+                     filterPattern: string, defaultExt: string): string =
+  ## Системный диалог «Открыть». Пустая строка — отмена.
+  return showDialog(owner, title, "", filterName, filterPattern,
+                    defaultExt, false)
+
+proc saveFileDialog*(owner: Window, title: string, defaultName: string,
+                     filterName: string, filterPattern: string,
+                     defaultExt: string): string =
+  ## Системный диалог «Сохранить как». Существующий файл молча не затрёт.
+  return showDialog(owner, title, defaultName, filterName, filterPattern,
+                    defaultExt, true)

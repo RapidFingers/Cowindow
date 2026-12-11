@@ -1,0 +1,18 @@
+{.profile: system.}
+
+## Cowindow — оконная библиотека для Convulsions (порт NimWindow).
+##
+## Фасад: импортируйте `cowindow` и получите типы, окно, GDI-рисование,
+## буфер обмена и системные диалоги.
+
+import types
+import draw
+import window
+import clipboard
+import dialog
+
+export from types
+export from draw
+export from window
+export from clipboard
+export from dialog

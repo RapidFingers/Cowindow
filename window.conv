@@ -1,0 +1,723 @@
+{.profile: system.}
+
+## Окно Cowindow: Win32-окно, очередь сообщений и состояние ввода.
+##
+## Отличие от NimWindow: глобальных переменных в языке нет, поэтому всё
+## состояние окна лежит в куче и привязано к HWND через GWLP_USERDATA.
+## Благодаря этому несколько окон не мешают друг другу, а оконная
+## процедура не зависит от модульного состояния.
+
+import core/mem
+import core/string
+import types
+import wide
+import win32
+
+type
+  WindowState = object
+    width: int32
+    height: int32
+    closeRequested: bool
+    titleBarHidden: bool
+    cursor: MouseCursor
+
+    memDC: pointer
+    memBmp: pointer
+    oldBmp: pointer
+    hasBuffer: bool
+
+    dragActive: bool
+    dragCursor: POINT
+    dragRect: RECT
+
+    keyDown: array[256, bool]
+    keyPressed: array[256, bool]
+    keyReleased: array[256, bool]
+    keyRepeat: array[256, bool]
+
+    mouseDown: array[3, bool]
+    mousePressed: array[3, bool]
+    mouseReleased: array[3, bool]
+
+    mx: int32
+    my: int32
+    wheel: float32
+
+    chars: array[512, uint16]
+    charCount: int32
+
+  Window* = object
+    ## Окно — значение-описатель: копия указывает на то же состояние.
+    hwnd*: pointer
+    state*: ptr WindowState
+
+  WndProc* = proc(hwnd: pointer, msg: uint32, wp: uint64, lp: int64): int64
+
+# ---------------------------------------------------------------------------
+# Вспомогательные преобразования
+# ---------------------------------------------------------------------------
+
+proc loWord(v: int64): int32 =
+  return int32(uint64(v) % 65536)
+
+proc hiWord(v: int64): int32 =
+  return int32((uint64(v) / 65536) % 65536)
+
+proc signed16(v: int32): int32 =
+  if v >= 32768:
+    return v - 65536
+  return v
+
+proc stateOf(hwnd: pointer): ptr WindowState =
+  let raw = GetWindowLongPtrW(hwnd, GWLP_USERDATA)
+  if raw == 0:
+    return ptrCast[WindowState](nullPointer())
+  return ptrCast[WindowState](cast[pointer](raw))
+
+proc cursorId(c: MouseCursor): int32 =
+  case c:
+  of mcArrow:
+    return IDC_ARROW
+  of mcIbeam:
+    return IDC_IBEAM
+  of mcHand:
+    return IDC_HAND
+  of mcCross:
+    return IDC_CROSS
+  of mcSizeH:
+    return IDC_SIZEWE
+  of mcSizeV:
+    return IDC_SIZENS
+  of mcSizeAll:
+    return IDC_SIZEALL
+  else:
+    return IDC_ARROW
+
+proc loadCursor(c: MouseCursor): pointer =
+  return LoadCursorW(nullPointer(), cast[pointer](int64(cursorId(c))))
+
+proc resizeCursorId(ht: int64): int32 =
+  case ht:
+  of HTLEFT, HTRIGHT:
+    return IDC_SIZEWE
+  of HTTOP, HTBOTTOM:
+    return IDC_SIZENS
+  of HTTOPLEFT, HTBOTTOMRIGHT:
+    return IDC_SIZENWSE
+  of HTTOPRIGHT, HTBOTTOMLEFT:
+    return IDC_SIZENESW
+  else:
+    return IDC_ARROW
+
+proc hitTest(hwnd: pointer, x: int32, y: int32): int64 =
+  ## Край окна без системной шапки: клиентская область занимает всё окно,
+  ## и системного неклиента для рамки нет — края отдаём сами.
+  var rc = RECT()
+  if GetClientRect(hwnd, addr rc) == 0:
+    return HTCLIENT
+  let bw = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER)
+  let bh = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER)
+  let nearLeft = x < bw
+  let nearRight = rc.right - x <= bw
+  let nearTop = y < bh
+  let nearBottom = rc.bottom - y <= bh
+  if nearTop and nearLeft:
+    return HTTOPLEFT
+  if nearTop and nearRight:
+    return HTTOPRIGHT
+  if nearBottom and nearLeft:
+    return HTBOTTOMLEFT
+  if nearBottom and nearRight:
+    return HTBOTTOMRIGHT
+  if nearLeft:
+    return HTLEFT
+  if nearRight:
+    return HTRIGHT
+  if nearTop:
+    return HTTOP
+  if nearBottom:
+    return HTBOTTOM
+  return HTCLIENT
+
+proc clearInput(st: ptr WindowState): void =
+  var i = 0
+  while i < 256:
+    st.keyPressed[i] = false
+    st.keyReleased[i] = false
+    st.keyRepeat[i] = false
+    i = i + 1
+  i = 0
+  while i < 3:
+    st.mousePressed[i] = false
+    st.mouseReleased[i] = false
+    i = i + 1
+  st.wheel = 0.0
+  st.charCount = 0
+
+# ---------------------------------------------------------------------------
+# Оконная процедура
+# ---------------------------------------------------------------------------
+
+proc wndProc(hwnd: pointer, msg: uint32, wp: uint64, lp: int64): int64 =
+  let st = stateOf(hwnd)
+
+  case msg:
+  of WM_NCCALCSIZE:
+    # У окна без системной шапки клиентская область — всё окно.
+    if wp != 0:
+      if not isNull(st):
+        if st.titleBarHidden:
+          if IsZoomed(hwnd) != 0:
+            let p = cast[ptr NCCALCSIZE_PARAMS](cast[pointer](lp))
+            var mi = MONITORINFO()
+            mi.cbSize = uint32(sizeof(MONITORINFO))
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+            if GetMonitorInfoW(mon, addr mi) != 0:
+              if not isNull(p):
+                p.rgrc[0] = mi.rcWork
+          return 0
+    return DefWindowProcW(hwnd, msg, wp, lp)
+
+  of WM_SIZE:
+    if not isNull(st):
+      st.width = loWord(lp)
+      st.height = hiWord(lp)
+    return DefWindowProcW(hwnd, msg, wp, lp)
+
+  of WM_PAINT:
+    var ps = PAINTSTRUCT()
+    let dc = BeginPaint(hwnd, addr ps)
+    if not isNull(st):
+      if st.hasBuffer:
+        discard BitBlt(dc, 0, 0, st.width, st.height, st.memDC, 0, 0, SRCCOPY)
+    discard EndPaint(hwnd, addr ps)
+    return 0
+
+  of WM_ERASEBKGND:
+    # Кадр закрашивает приложение; системная кисть дала бы белую вспышку.
+    return 1
+
+  of WM_CLOSE:
+    if not isNull(st):
+      st.closeRequested = true
+    PostQuitMessage(0)
+    return 0
+
+  of WM_DESTROY:
+    PostQuitMessage(0)
+    return 0
+
+  of WM_KEYDOWN:
+    if not isNull(st) and wp < 256:
+      let i = int(wp)
+      if st.keyDown[i]:
+        st.keyRepeat[i] = true
+      else:
+        st.keyPressed[i] = true
+      st.keyDown[i] = true
+    return 0
+
+  of WM_KEYUP:
+    if not isNull(st) and wp < 256:
+      let i = int(wp)
+      st.keyDown[i] = false
+      st.keyReleased[i] = true
+    return 0
+
+  of WM_CHAR:
+    if not isNull(st):
+      let ch = int32(wp)
+      if ch >= 32 and ch != 127 and st.charCount < 512:
+        st.chars[int(st.charCount)] = uint16(ch)
+        st.charCount = st.charCount + 1
+    return 0
+
+  of WM_MOUSEMOVE:
+    if not isNull(st):
+      st.mx = signed16(loWord(lp))
+      st.my = signed16(hiWord(lp))
+      if st.dragActive:
+        var p = POINT()
+        discard GetCursorPos(addr p)
+        let dx = p.x - st.dragCursor.x
+        let dy = p.y - st.dragCursor.y
+        if dx != 0 or dy != 0:
+          if IsZoomed(hwnd) != 0:
+            # Развёрнутое окно снимаем с максимума только после настоящего
+            # движения мыши — как системная шапка.
+            var adx = dx
+            if adx < 0:
+              adx = 0 - adx
+            var ady = dy
+            if ady < 0:
+              ady = 0 - ady
+            if adx < GetSystemMetrics(SM_CXDRAG) and ady < GetSystemMetrics(SM_CYDRAG):
+              return 0
+            discard ShowWindow(hwnd, SW_RESTORE)
+            var r = RECT()
+            discard GetWindowRect(hwnd, addr r)
+            let nw = r.right - r.left
+            let nx = p.x - nw / 2
+            let ny = p.y - 16
+            discard SetWindowPos(hwnd, nullPointer(), nx, ny, 0, 0,
+                                 SWP_NOSIZE + SWP_NOZORDER + SWP_NOACTIVATE)
+            discard GetWindowRect(hwnd, addr st.dragRect)
+            st.dragCursor = p
+          else:
+            discard SetWindowPos(hwnd, nullPointer(),
+                                 st.dragRect.left + dx,
+                                 st.dragRect.top + dy, 0, 0,
+                                 SWP_NOSIZE + SWP_NOZORDER + SWP_NOACTIVATE)
+    return 0
+
+  of WM_LBUTTONDOWN:
+    if not isNull(st):
+      st.mx = signed16(loWord(lp))
+      st.my = signed16(hiWord(lp))
+      if not st.mouseDown[0]:
+        st.mousePressed[0] = true
+      st.mouseDown[0] = true
+      discard SetCapture(hwnd)
+    return 0
+
+  of WM_LBUTTONUP:
+    if not isNull(st):
+      st.mx = signed16(loWord(lp))
+      st.my = signed16(hiWord(lp))
+      st.mouseDown[0] = false
+      st.mouseReleased[0] = true
+      st.dragActive = false
+      discard ReleaseCapture()
+    return 0
+
+  of WM_RBUTTONDOWN:
+    if not isNull(st):
+      if not st.mouseDown[1]:
+        st.mousePressed[1] = true
+      st.mouseDown[1] = true
+      discard SetCapture(hwnd)
+    return 0
+
+  of WM_RBUTTONUP:
+    if not isNull(st):
+      st.mouseDown[1] = false
+      st.mouseReleased[1] = true
+      discard ReleaseCapture()
+    return 0
+
+  of WM_MBUTTONDOWN:
+    if not isNull(st):
+      if not st.mouseDown[2]:
+        st.mousePressed[2] = true
+      st.mouseDown[2] = true
+      discard SetCapture(hwnd)
+    return 0
+
+  of WM_MBUTTONUP:
+    if not isNull(st):
+      st.mouseDown[2] = false
+      st.mouseReleased[2] = true
+      discard ReleaseCapture()
+    return 0
+
+  of WM_CAPTURECHANGED:
+    # Захват отобрали (Alt+Tab, другое окно): кнопки считаются отпущенными.
+    if not isNull(st):
+      st.mouseDown[0] = false
+      st.mouseDown[1] = false
+      st.mouseDown[2] = false
+      st.dragActive = false
+    return 0
+
+  of WM_MOUSEWHEEL:
+    if not isNull(st):
+      let raw = signed16(int32((wp / 65536) % 65536))
+      st.wheel = st.wheel + float32(raw) / float32(120)
+    return 0
+
+  of WM_SETCURSOR:
+    if not isNull(st):
+      if st.titleBarHidden:
+        var p = POINT()
+        if GetCursorPos(addr p) != 0:
+          discard ScreenToClient(hwnd, addr p)
+          let ht = hitTest(hwnd, p.x, p.y)
+          if ht != HTCLIENT:
+            discard SetCursor(LoadCursorW(nullPointer(), cast[pointer](int64(resizeCursorId(ht)))))
+            return 1
+      discard SetCursor(loadCursor(st.cursor))
+      return 1
+    return DefWindowProcW(hwnd, msg, wp, lp)
+
+  of WM_NCHITTEST:
+    # Только окно без шапки: у обычного рамкой занимается DefWindowProc.
+    if not isNull(st):
+      if st.titleBarHidden:
+        if IsZoomed(hwnd) == 0:
+          var p = POINT(x: signed16(loWord(lp)), y: signed16(hiWord(lp)))
+          discard ScreenToClient(hwnd, addr p)
+          return hitTest(hwnd, p.x, p.y)
+    return DefWindowProcW(hwnd, msg, wp, lp)
+
+  else:
+    return DefWindowProcW(hwnd, msg, wp, lp)
+
+# ---------------------------------------------------------------------------
+# Создание и уничтожение
+# ---------------------------------------------------------------------------
+
+proc createWindow(title: string, width: int32, height: int32,
+                  borderless: bool): !Window {.propagate.} =
+  let a = cAllocator()
+  let st = cast[ptr WindowState](try allocZeroedBytes(a, sizeof(WindowState)))
+  st.width = width
+  st.height = height
+  st.cursor = mcArrow
+  st.titleBarHidden = borderless
+  st.closeRequested = false
+
+  let hInst = GetModuleHandleW(nullPointer())
+  let cls = try toWide(a, "CowindowClass")
+  defer: freeWide(a, cls)
+  let titleW = try toWide(a, title)
+  defer: freeWide(a, titleW)
+
+  var wc = WNDCLASSEXW()
+  wc.cbSize = uint32(sizeof(WNDCLASSEXW))
+  wc.style = CS_HREDRAW + CS_VREDRAW
+  wc.lpfnWndProc = cast[pointer](wndProc)
+  wc.hInstance = hInst
+  wc.hCursor = LoadCursorW(nullPointer(), cast[pointer](int64(IDC_ARROW)))
+  wc.hbrBackground = nullPointer()
+  wc.lpszClassName = cls.data
+  discard RegisterClassExW(addr wc)
+
+  var style = WS_OVERLAPPEDWINDOW + WS_VISIBLE
+  if borderless:
+    style = style - WS_CAPTION
+
+  let hwnd = CreateWindowExW(0, cls.data, titleW.data, style,
+                             100, 100, width, height,
+                             nullPointer(), nullPointer(), hInst,
+                             nullPointer())
+  if isNull(hwnd):
+    a.free(st)
+    return fail[Window](error.Invalid, "CreateWindowExW failed")
+
+  discard SetWindowLongPtrW(hwnd, GWLP_USERDATA, cast[int64](st))
+  discard ShowWindow(hwnd, SW_SHOW)
+  discard UpdateWindow(hwnd)
+
+  if borderless:
+    # До привязки состояния WM_NCCALCSIZE обработал DefWindowProc и оставил
+    # рамку. Просим пересчитать неклиентскую область уже с нашим кодом.
+    discard SetWindowPos(hwnd, nullPointer(), 0, 0, 0, 0, SWP_NOMOVE + SWP_NOSIZE + SWP_NOZORDER + SWP_NOACTIVATE + SWP_FRAMECHANGED)
+
+  return Window(hwnd: hwnd, state: st)
+
+proc newWindow*(title: string, width: int32, height: int32): !Window =
+  ## Обычное окно с системной шапкой.
+  return createWindow(title, width, height, false)
+
+proc newBorderlessWindow*(title: string, width: int32, height: int32): !Window =
+  ## Окно без системной шапки: клиентская область — всё окно, шапку рисует
+  ## приложение. Края всё равно тянутся: их отдаёт WM_NCHITTEST.
+  return createWindow(title, width, height, true)
+
+proc closeWindow*(w: var Window): void =
+  let a = cAllocator()
+  let st = w.state
+  if not isNull(w.hwnd):
+    # Сначала снимаем состояние с окна: WM_DESTROY и WM_NCCALCSIZE придут
+    # уже без него и не тронут освобождаемую память.
+    discard SetWindowLongPtrW(w.hwnd, GWLP_USERDATA, 0)
+    discard DestroyWindow(w.hwnd)
+  w.hwnd = nullPointer()
+  if not isNull(st):
+    if not isNull(st.memDC):
+      if not isNull(st.memBmp):
+        discard SelectObject(st.memDC, st.oldBmp)
+        discard DeleteObject(st.memBmp)
+      discard DeleteDC(st.memDC)
+    freeBytes(a, cast[ptr char](st), sizeof(WindowState))
+  w.state = ptrCast[WindowState](nullPointer())
+
+# ---------------------------------------------------------------------------
+# Цикл сообщений
+# ---------------------------------------------------------------------------
+
+proc pump(w: Window): void =
+  let st = w.state
+  var msg = MSG()
+  while PeekMessageW(addr msg, nullPointer(), 0, 0, PM_REMOVE) != 0:
+    if msg.message == WM_QUIT:
+      if not isNull(st):
+        st.closeRequested = true
+    else:
+      discard TranslateMessage(addr msg)
+      discard DispatchMessageW(addr msg)
+
+proc pollEvents*(w: Window): bool =
+  ## Разбирает накопленные сообщения и возвращает false, когда окно
+  ## попросило закрыться. Состояние ввода — за текущий кадр.
+  if isNull(w.state):
+    return false
+  clearInput(w.state)
+  pump(w)
+  return not w.state.closeRequested
+
+proc waitEvents*(w: Window, timeoutMs: int32): bool =
+  ## Ждёт сообщение или истечение таймаута, затем разбирает очередь.
+  ## `timeoutMs <= 0` — без ожидания (обычный pollEvents).
+  if isNull(w.state):
+    return false
+  clearInput(w.state)
+  if timeoutMs > 0:
+    var probe = MSG()
+    if PeekMessageW(addr probe, nullPointer(), 0, 0, PM_NOREMOVE) == 0:
+      discard MsgWaitForMultipleObjects(0, nullPointer(), 0,
+                                        uint32(timeoutMs), QS_ALLINPUT)
+  pump(w)
+  return not w.state.closeRequested
+
+proc closeRequested*(w: Window): bool =
+  if isNull(w.state):
+    return true
+  return w.state.closeRequested
+
+# ---------------------------------------------------------------------------
+# Кадр
+# ---------------------------------------------------------------------------
+
+proc beginFrame*(w: Window): pointer =
+  ## Готовит задний буфер под размер клиентской области и возвращает его DC.
+  ## nullPointer — рисовать некуда (окно свёрнуто или буфер не создался).
+  let st = w.state
+  if isNull(st) or isNull(w.hwnd):
+    return nullPointer()
+  var rc = RECT()
+  if GetClientRect(w.hwnd, addr rc) == 0:
+    return nullPointer()
+  let cw = rc.right - rc.left
+  let ch = rc.bottom - rc.top
+  if cw <= 0 or ch <= 0:
+    return nullPointer()
+  if isNull(st.memDC):
+    let wdc = GetDC(w.hwnd)
+    st.memDC = CreateCompatibleDC(wdc)
+    discard ReleaseDC(w.hwnd, wdc)
+  if isNull(st.memDC):
+    return nullPointer()
+  if not st.hasBuffer or st.width != cw or st.height != ch:
+    let wdc = GetDC(w.hwnd)
+    let bmp = CreateCompatibleBitmap(wdc, cw, ch)
+    discard ReleaseDC(w.hwnd, wdc)
+    if isNull(bmp):
+      return nullPointer()
+    let old = SelectObject(st.memDC, bmp)
+    if not isNull(st.memBmp):
+      discard DeleteObject(st.memBmp)
+    st.memBmp = bmp
+    st.oldBmp = old
+    st.width = cw
+    st.height = ch
+    st.hasBuffer = true
+  return st.memDC
+
+proc endFrame*(w: Window): void =
+  ## Показывает готовый кадр в окне.
+  let st = w.state
+  if not isNull(st):
+    if st.hasBuffer:
+      let dc = GetDC(w.hwnd)
+      if not isNull(dc):
+        discard BitBlt(dc, 0, 0, st.width, st.height, st.memDC, 0, 0, SRCCOPY)
+        discard ReleaseDC(w.hwnd, dc)
+
+proc invalidate*(w: Window): void =
+  if not isNull(w.hwnd):
+    discard InvalidateRect(w.hwnd, nullPointer(), 0)
+
+# ---------------------------------------------------------------------------
+# Свойства окна
+# ---------------------------------------------------------------------------
+
+proc clientWidth*(w: Window): int32 =
+  if isNull(w.state):
+    return 0
+  return w.state.width
+
+proc clientHeight*(w: Window): int32 =
+  if isNull(w.state):
+    return 0
+  return w.state.height
+
+proc setTitle*(w: Window, title: string): !void {.propagate.} =
+  if isNull(w.hwnd):
+    return
+  let a = cAllocator()
+  let t = try toWide(a, title)
+  defer: freeWide(a, t)
+  discard SetWindowTextW(w.hwnd, t.data)
+
+proc centerWindow*(w: Window): void =
+  ## Центр рабочего стола монитора, а не экрана: панель задач не должна
+  ## сдвигать окно вверх.
+  if not isNull(w.hwnd):
+    var mi = MONITORINFO()
+    mi.cbSize = uint32(sizeof(MONITORINFO))
+    let mon = MonitorFromWindow(w.hwnd, MONITOR_DEFAULTTONEAREST)
+    if GetMonitorInfoW(mon, addr mi) != 0:
+      var r = RECT()
+      if GetWindowRect(w.hwnd, addr r) != 0:
+        let ww = r.right - r.left
+        let hh = r.bottom - r.top
+        let aw = mi.rcWork.right - mi.rcWork.left
+        let ah = mi.rcWork.bottom - mi.rcWork.top
+        let x = mi.rcWork.left + (aw - ww) / 2
+        let y = mi.rcWork.top + (ah - hh) / 2
+        discard SetWindowPos(w.hwnd, nullPointer(), x, y, 0, 0, SWP_NOSIZE + SWP_NOZORDER + SWP_NOACTIVATE)
+
+proc titleBarVisible*(w: Window): bool =
+  if isNull(w.state):
+    return false
+  return not w.state.titleBarHidden
+
+proc setTitleBarVisible*(w: Window, visible: bool): void =
+  ## Включает и выключает системную шапку на живом окне.
+  let st = w.state
+  if not isNull(st):
+    if not isNull(w.hwnd):
+      if st.titleBarHidden != not visible:
+        st.titleBarHidden = not visible
+        var style = uint32(GetWindowLongPtrW(w.hwnd, GWL_STYLE))
+        if visible:
+          style = style + WS_CAPTION
+        else:
+          style = style - WS_CAPTION
+        discard SetWindowLongPtrW(w.hwnd, GWL_STYLE, int64(style))
+        discard SetWindowPos(w.hwnd, nullPointer(), 0, 0, 0, 0, SWP_NOMOVE + SWP_NOSIZE + SWP_NOZORDER + SWP_NOACTIVATE + SWP_FRAMECHANGED)
+        # Клиентская область выросла без системного WM_SIZE, а буфер кадра
+        # держит старый размер. Дёргаем окно на пиксель и обратно: настоящая
+        # смена размера заставляет пересоздать буфер.
+        var r = RECT()
+        if GetWindowRect(w.hwnd, addr r) != 0:
+          let ww = r.right - r.left
+          let hh = r.bottom - r.top
+          discard SetWindowPos(w.hwnd, nullPointer(), 0, 0, ww + 1, hh, SWP_NOMOVE + SWP_NOZORDER + SWP_NOACTIVATE)
+          discard SetWindowPos(w.hwnd, nullPointer(), 0, 0, ww, hh, SWP_NOMOVE + SWP_NOZORDER + SWP_NOACTIVATE)
+
+proc beginDrag*(w: Window): void =
+  ## Начинает перетаскивание за клиентскую область (своя шапка).
+  let st = w.state
+  if not isNull(st) and not isNull(w.hwnd):
+    var p = POINT()
+    discard GetCursorPos(addr p)
+    discard GetWindowRect(w.hwnd, addr st.dragRect)
+    st.dragCursor = p
+    st.dragActive = true
+
+proc minimize*(w: Window): void =
+  if not isNull(w.hwnd):
+    discard ShowWindow(w.hwnd, SW_MINIMIZE)
+
+proc isMaximized*(w: Window): bool =
+  if isNull(w.hwnd):
+    return false
+  return IsZoomed(w.hwnd) != 0
+
+proc toggleMaximize*(w: Window): void =
+  if not isNull(w.hwnd):
+    if IsZoomed(w.hwnd) != 0:
+      discard ShowWindow(w.hwnd, SW_RESTORE)
+    else:
+      discard ShowWindow(w.hwnd, SW_MAXIMIZE)
+
+proc requestClose*(w: Window): void =
+  if not isNull(w.hwnd):
+    discard PostMessageW(w.hwnd, WM_CLOSE, 0, 0)
+
+proc setMouseCursor*(w: Window, c: MouseCursor): void =
+  let st = w.state
+  if not isNull(st):
+    if st.cursor != c:
+      st.cursor = c
+      if not isNull(w.hwnd):
+        discard SetCursor(loadCursor(c))
+
+# ---------------------------------------------------------------------------
+# Ввод
+# ---------------------------------------------------------------------------
+
+proc validKey(vk: int32): bool =
+  return vk >= 0 and vk < 256
+
+proc keyDown*(w: Window, vk: int32): bool =
+  if isNull(w.state) or not validKey(vk):
+    return false
+  return w.state.keyDown[int(vk)]
+
+proc keyPressed*(w: Window, vk: int32): bool =
+  if isNull(w.state) or not validKey(vk):
+    return false
+  return w.state.keyPressed[int(vk)]
+
+proc keyReleased*(w: Window, vk: int32): bool =
+  if isNull(w.state) or not validKey(vk):
+    return false
+  return w.state.keyReleased[int(vk)]
+
+proc keyRepeat*(w: Window, vk: int32): bool =
+  if isNull(w.state) or not validKey(vk):
+    return false
+  return w.state.keyRepeat[int(vk)]
+
+proc mouseX*(w: Window): int32 =
+  if isNull(w.state):
+    return 0
+  return w.state.mx
+
+proc mouseY*(w: Window): int32 =
+  if isNull(w.state):
+    return 0
+  return w.state.my
+
+proc mouseDown*(w: Window, button: int32): bool =
+  if isNull(w.state) or button < 0 or button > 2:
+    return false
+  return w.state.mouseDown[int(button)]
+
+proc mousePressed*(w: Window, button: int32): bool =
+  if isNull(w.state) or button < 0 or button > 2:
+    return false
+  return w.state.mousePressed[int(button)]
+
+proc mouseReleased*(w: Window, button: int32): bool =
+  if isNull(w.state) or button < 0 or button > 2:
+    return false
+  return w.state.mouseReleased[int(button)]
+
+proc scrollDelta*(w: Window): float32 =
+  if isNull(w.state):
+    return 0.0
+  return w.state.wheel
+
+proc typedText*(a: Allocator, w: Window): !string {.propagate.} =
+  ## Символы, введённые за текущий кадр, как UTF-8. Строка принадлежит
+  ## вызывающему.
+  if isNull(w.state):
+    return ""
+  if w.state.charCount <= 0:
+    return ""
+  let units = w.state.charCount
+  let cap = int(units) * 4 + 1
+  let raw = allocZeroedBytes(a, cap)
+  defer: freeBytes(a, raw, cap)
+  let n = WideCharToMultiByte(65001, 0, addr w.state.chars[0], units,
+                              raw, int32(cap))
+  if n <= 0:
+    return ""
+  return fromCStringLen(a, cast[pointer](raw), int(n))
+
+proc tickCount*(): uint32 =
+  return GetTickCount()

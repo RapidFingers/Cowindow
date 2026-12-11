@@ -1,0 +1,362 @@
+{.profile: system.}
+
+## Win32-объявления Cowindow.
+##
+## Только то, что нужно оконному слою, GDI-рисованию, буферу обмена и
+## системным диалогам. Библиотеки грузятся лениво ({.dynlib.}), поэтому
+## линковать user32/gdi32/comdlg32 вручную не нужно.
+
+type
+  POINT* = object
+    x*: int32
+    y*: int32
+
+  RECT* = object
+    left*: int32
+    top*: int32
+    right*: int32
+    bottom*: int32
+
+  SIZE* = object
+    cx*: int32
+    cy*: int32
+
+  MSG* = object
+    hwnd*: pointer
+    message*: uint32
+    wParam*: uint64
+    lParam*: int64
+    time*: uint32
+    pt*: POINT
+
+  WNDCLASSEXW* = object
+    cbSize*: uint32
+    style*: uint32
+    lpfnWndProc*: pointer
+    cbClsExtra*: int32
+    cbWndExtra*: int32
+    hInstance*: pointer
+    hIcon*: pointer
+    hCursor*: pointer
+    hbrBackground*: pointer
+    lpszMenuName*: pointer
+    lpszClassName*: pointer
+    hIconSm*: pointer
+
+  MONITORINFO* = object
+    cbSize*: uint32
+    rcMonitor*: RECT
+    rcWork*: RECT
+    dwFlags*: uint32
+
+  NCCALCSIZE_PARAMS* = object
+    rgrc*: array[3, RECT]
+    lppos*: pointer
+
+  PAINTSTRUCT* = object
+    hdc*: pointer
+    fErase*: int32
+    rcPaint*: RECT
+    fRestore*: int32
+    fIncUpdate*: int32
+    rgbReserved*: array[32, byte]
+
+  OPENFILENAMEW* = object
+    ## Раскладка обязана совпадать с windows.h: диалог читает структуру
+    ## по смещениям.
+    lStructSize*: uint32
+    hwndOwner*: pointer
+    hInstance*: pointer
+    lpstrFilter*: pointer
+    lpstrCustomFilter*: pointer
+    nMaxCustFilter*: uint32
+    nFilterIndex*: uint32
+    lpstrFile*: pointer
+    nMaxFile*: uint32
+    lpstrFileTitle*: pointer
+    nMaxFileTitle*: uint32
+    lpstrInitialDir*: pointer
+    lpstrTitle*: pointer
+    flags*: uint32
+    nFileOffset*: uint16
+    nFileExtension*: uint16
+    lpstrDefExt*: pointer
+    lCustData*: int64
+    lpfnHook*: pointer
+    lpTemplateName*: pointer
+    pvReserved*: pointer
+    dwReserved*: uint32
+    flagsEx*: uint32
+
+# ---------------------------------------------------------------------------
+# Сообщения
+# ---------------------------------------------------------------------------
+
+const
+  WM_CREATE*: uint32 = 0x0001
+  WM_DESTROY*: uint32 = 0x0002
+  WM_SIZE*: uint32 = 0x0005
+  WM_PAINT*: uint32 = 0x000F
+  WM_CLOSE*: uint32 = 0x0010
+  WM_QUIT*: uint32 = 0x0012
+  WM_ERASEBKGND*: uint32 = 0x0014
+  WM_SETCURSOR*: uint32 = 0x0020
+  WM_NCCALCSIZE*: uint32 = 0x0083
+  WM_NCHITTEST*: uint32 = 0x0084
+  WM_KEYDOWN*: uint32 = 0x0100
+  WM_KEYUP*: uint32 = 0x0101
+  WM_CHAR*: uint32 = 0x0102
+  WM_MOUSEMOVE*: uint32 = 0x0200
+  WM_LBUTTONDOWN*: uint32 = 0x0201
+  WM_LBUTTONUP*: uint32 = 0x0202
+  WM_RBUTTONDOWN*: uint32 = 0x0204
+  WM_RBUTTONUP*: uint32 = 0x0205
+  WM_MBUTTONDOWN*: uint32 = 0x0207
+  WM_MBUTTONUP*: uint32 = 0x0208
+  WM_MOUSEWHEEL*: uint32 = 0x020A
+  WM_CAPTURECHANGED*: uint32 = 0x0215
+
+  PM_NOREMOVE*: uint32 = 0x0000
+  PM_REMOVE*: uint32 = 0x0001
+  QS_ALLINPUT*: uint32 = 0x04FF
+  INFINITE*: uint32 = 4294967295
+
+  CS_HREDRAW*: uint32 = 0x0002
+  CS_VREDRAW*: uint32 = 0x0001
+
+  WS_OVERLAPPEDWINDOW*: uint32 = 0x00CF0000
+  WS_VISIBLE*: uint32 = 0x10000000
+  WS_CAPTION*: uint32 = 0x00C00000
+  WS_THICKFRAME*: uint32 = 0x00040000
+
+  SW_SHOW*: int32 = 5
+  SW_MINIMIZE*: int32 = 6
+  SW_MAXIMIZE*: int32 = 3
+  SW_RESTORE*: int32 = 9
+
+  SWP_NOSIZE*: uint32 = 0x0001
+  SWP_NOMOVE*: uint32 = 0x0002
+  SWP_NOZORDER*: uint32 = 0x0004
+  SWP_NOACTIVATE*: uint32 = 0x0010
+  SWP_FRAMECHANGED*: uint32 = 0x0020
+
+  GWL_STYLE*: int32 = 0 - 16
+  GWLP_USERDATA*: int32 = 0 - 21
+
+  HTNOWHERE*: int64 = 0
+  HTCLIENT*: int64 = 1
+  HTLEFT*: int64 = 10
+  HTRIGHT*: int64 = 11
+  HTTOP*: int64 = 12
+  HTTOPLEFT*: int64 = 13
+  HTTOPRIGHT*: int64 = 14
+  HTBOTTOM*: int64 = 15
+  HTBOTTOMLEFT*: int64 = 16
+  HTBOTTOMRIGHT*: int64 = 17
+
+  SM_CXSIZEFRAME*: int32 = 32
+  SM_CYSIZEFRAME*: int32 = 33
+  SM_CXMINTRACK*: int32 = 34
+  SM_CYMINTRACK*: int32 = 35
+  SM_CXDRAG*: int32 = 68
+  SM_CYDRAG*: int32 = 69
+  SM_CXPADDEDBORDER*: int32 = 92
+  MONITOR_DEFAULTTONEAREST*: uint32 = 2
+
+  IDC_ARROW*: int32 = 32512
+  IDC_IBEAM*: int32 = 32513
+  IDC_CROSS*: int32 = 32515
+  IDC_SIZEWE*: int32 = 32644
+  IDC_SIZENS*: int32 = 32645
+  IDC_SIZEALL*: int32 = 32646
+  IDC_SIZENWSE*: int32 = 32642
+  IDC_SIZENESW*: int32 = 32643
+  IDC_HAND*: int32 = 32649
+
+  CF_UNICODETEXT*: uint32 = 13
+  GMEM_MOVEABLE*: uint32 = 0x0002
+
+  OFN_OVERWRITEPROMPT*: uint32 = 0x00000002
+  OFN_NOCHANGEDIR*: uint32 = 0x00000008
+  OFN_PATHMUSTEXIST*: uint32 = 0x00000800
+  OFN_FILEMUSTEXIST*: uint32 = 0x00001000
+  OFN_EXPLORER*: uint32 = 0x00080000
+
+  SRCCOPY*: uint32 = 0x00CC0020
+  TRANSPARENT*: int32 = 1
+  PS_SOLID*: int32 = 0
+  DEFAULT_CHARSET*: uint32 = 1
+  CLEARTYPE_QUALITY*: uint32 = 5
+  FW_NORMAL*: int32 = 400
+  FW_BOLD*: int32 = 700
+
+# ---------------------------------------------------------------------------
+# kernel32
+# ---------------------------------------------------------------------------
+
+proc GetModuleHandleW*(name: pointer): pointer
+  {.dynlib: "kernel32.dll", importc: "GetModuleHandleW", cdecl.}
+proc GetTickCount*(): uint32
+  {.dynlib: "kernel32.dll", importc: "GetTickCount", cdecl.}
+proc MultiByteToWideChar*(cp: uint32, flags: uint32, src: pointer, srcLen: int32,
+                         dst: pointer, dstLen: int32): int32
+  {.dynlib: "kernel32.dll", importc: "MultiByteToWideChar", cdecl.}
+proc WideCharToMultiByte*(cp: uint32, flags: uint32, src: pointer, srcLen: int32,
+                         dst: pointer, dstLen: int32): int32
+  {.dynlib: "kernel32.dll", importc: "WideCharToMultiByte", cdecl.}
+proc GlobalAlloc*(flags: uint32, bytes: uint64): pointer
+  {.dynlib: "kernel32.dll", importc: "GlobalAlloc", cdecl.}
+proc GlobalLock*(mem: pointer): pointer
+  {.dynlib: "kernel32.dll", importc: "GlobalLock", cdecl.}
+proc GlobalUnlock*(mem: pointer): int32
+  {.dynlib: "kernel32.dll", importc: "GlobalUnlock", cdecl.}
+proc GlobalFree*(mem: pointer): pointer
+  {.dynlib: "kernel32.dll", importc: "GlobalFree", cdecl.}
+
+# ---------------------------------------------------------------------------
+# user32: окно и сообщения
+# ---------------------------------------------------------------------------
+
+proc RegisterClassExW*(wc: ptr WNDCLASSEXW): uint16
+  {.dynlib: "user32.dll", importc: "RegisterClassExW", cdecl.}
+proc CreateWindowExW*(exStyle: uint32, cls: pointer, title: pointer,
+                     style: uint32, x: int32, y: int32, w: int32, h: int32,
+                     parent: pointer, menu: pointer, inst: pointer,
+                     param: pointer): pointer
+  {.dynlib: "user32.dll", importc: "CreateWindowExW", cdecl.}
+proc DefWindowProcW*(hwnd: pointer, msg: uint32, wp: uint64, lp: int64): int64
+  {.dynlib: "user32.dll", importc: "DefWindowProcW", cdecl.}
+proc DestroyWindow*(hwnd: pointer): int32
+  {.dynlib: "user32.dll", importc: "DestroyWindow", cdecl.}
+proc ShowWindow*(hwnd: pointer, cmd: int32): int32
+  {.dynlib: "user32.dll", importc: "ShowWindow", cdecl.}
+proc UpdateWindow*(hwnd: pointer): int32
+  {.dynlib: "user32.dll", importc: "UpdateWindow", cdecl.}
+proc IsZoomed*(hwnd: pointer): int32
+  {.dynlib: "user32.dll", importc: "IsZoomed", cdecl.}
+proc SetWindowTextW*(hwnd: pointer, text: pointer): int32
+  {.dynlib: "user32.dll", importc: "SetWindowTextW", cdecl.}
+proc GetWindowLongPtrW*(hwnd: pointer, index: int32): int64
+  {.dynlib: "user32.dll", importc: "GetWindowLongPtrW", cdecl.}
+proc SetWindowLongPtrW*(hwnd: pointer, index: int32, value: int64): int64
+  {.dynlib: "user32.dll", importc: "SetWindowLongPtrW", cdecl.}
+proc SetWindowPos*(hwnd: pointer, after: pointer, x: int32, y: int32,
+                  cx: int32, cy: int32, flags: uint32): int32
+  {.dynlib: "user32.dll", importc: "SetWindowPos", cdecl.}
+proc GetWindowRect*(hwnd: pointer, r: ptr RECT): int32
+  {.dynlib: "user32.dll", importc: "GetWindowRect", cdecl.}
+proc GetClientRect*(hwnd: pointer, r: ptr RECT): int32
+  {.dynlib: "user32.dll", importc: "GetClientRect", cdecl.}
+proc ScreenToClient*(hwnd: pointer, p: ptr POINT): int32
+  {.dynlib: "user32.dll", importc: "ScreenToClient", cdecl.}
+proc GetCursorPos*(p: ptr POINT): int32
+  {.dynlib: "user32.dll", importc: "GetCursorPos", cdecl.}
+proc MonitorFromWindow*(hwnd: pointer, flags: uint32): pointer
+  {.dynlib: "user32.dll", importc: "MonitorFromWindow", cdecl.}
+proc GetMonitorInfoW*(mon: pointer, mi: ptr MONITORINFO): int32
+  {.dynlib: "user32.dll", importc: "GetMonitorInfoW", cdecl.}
+proc GetSystemMetrics*(index: int32): int32
+  {.dynlib: "user32.dll", importc: "GetSystemMetrics", cdecl.}
+proc LoadCursorW*(inst: pointer, name: pointer): pointer
+  {.dynlib: "user32.dll", importc: "LoadCursorW", cdecl.}
+proc SetCursor*(cur: pointer): pointer
+  {.dynlib: "user32.dll", importc: "SetCursor", cdecl.}
+proc SetCapture*(hwnd: pointer): pointer
+  {.dynlib: "user32.dll", importc: "SetCapture", cdecl.}
+proc ReleaseCapture*(): int32
+  {.dynlib: "user32.dll", importc: "ReleaseCapture", cdecl.}
+proc PostMessageW*(hwnd: pointer, msg: uint32, wp: uint64, lp: int64): int32
+  {.dynlib: "user32.dll", importc: "PostMessageW", cdecl.}
+proc PostQuitMessage*(code: int32): void
+  {.dynlib: "user32.dll", importc: "PostQuitMessage", cdecl.}
+proc PeekMessageW*(msg: ptr MSG, hwnd: pointer, lo: uint32, hi: uint32,
+                  remove: uint32): int32
+  {.dynlib: "user32.dll", importc: "PeekMessageW", cdecl.}
+proc TranslateMessage*(msg: ptr MSG): int32
+  {.dynlib: "user32.dll", importc: "TranslateMessage", cdecl.}
+proc DispatchMessageW*(msg: ptr MSG): int64
+  {.dynlib: "user32.dll", importc: "DispatchMessageW", cdecl.}
+proc MsgWaitForMultipleObjects*(count: uint32, handles: pointer, waitAll: int32,
+                               ms: uint32, mask: uint32): uint32
+  {.dynlib: "user32.dll", importc: "MsgWaitForMultipleObjects", cdecl.}
+proc GetDC*(hwnd: pointer): pointer
+  {.dynlib: "user32.dll", importc: "GetDC", cdecl.}
+proc ReleaseDC*(hwnd: pointer, dc: pointer): int32
+  {.dynlib: "user32.dll", importc: "ReleaseDC", cdecl.}
+proc InvalidateRect*(hwnd: pointer, r: pointer, erase: int32): int32
+  {.dynlib: "user32.dll", importc: "InvalidateRect", cdecl.}
+proc BeginPaint*(hwnd: pointer, ps: ptr PAINTSTRUCT): pointer
+  {.dynlib: "user32.dll", importc: "BeginPaint", cdecl.}
+proc EndPaint*(hwnd: pointer, ps: ptr PAINTSTRUCT): int32
+  {.dynlib: "user32.dll", importc: "EndPaint", cdecl.}
+proc FillRect*(dc: pointer, r: ptr RECT, brush: pointer): int32
+  {.dynlib: "user32.dll", importc: "FillRect", cdecl.}
+proc FrameRect*(dc: pointer, r: ptr RECT, brush: pointer): int32
+  {.dynlib: "user32.dll", importc: "FrameRect", cdecl.}
+
+# ---------------------------------------------------------------------------
+# user32: буфер обмена
+# ---------------------------------------------------------------------------
+
+proc OpenClipboard*(owner: pointer): int32
+  {.dynlib: "user32.dll", importc: "OpenClipboard", cdecl.}
+proc CloseClipboard*(): int32
+  {.dynlib: "user32.dll", importc: "CloseClipboard", cdecl.}
+proc EmptyClipboard*(): int32
+  {.dynlib: "user32.dll", importc: "EmptyClipboard", cdecl.}
+proc IsClipboardFormatAvailable*(format: uint32): int32
+  {.dynlib: "user32.dll", importc: "IsClipboardFormatAvailable", cdecl.}
+proc GetClipboardData*(format: uint32): pointer
+  {.dynlib: "user32.dll", importc: "GetClipboardData", cdecl.}
+proc SetClipboardData*(format: uint32, mem: pointer): pointer
+  {.dynlib: "user32.dll", importc: "SetClipboardData", cdecl.}
+
+# ---------------------------------------------------------------------------
+# gdi32: рисование
+# ---------------------------------------------------------------------------
+
+proc CreateCompatibleDC*(dc: pointer): pointer
+  {.dynlib: "gdi32.dll", importc: "CreateCompatibleDC", cdecl.}
+proc CreateCompatibleBitmap*(dc: pointer, w: int32, h: int32): pointer
+  {.dynlib: "gdi32.dll", importc: "CreateCompatibleBitmap", cdecl.}
+proc SelectObject*(dc: pointer, obj: pointer): pointer
+  {.dynlib: "gdi32.dll", importc: "SelectObject", cdecl.}
+proc DeleteObject*(obj: pointer): int32
+  {.dynlib: "gdi32.dll", importc: "DeleteObject", cdecl.}
+proc DeleteDC*(dc: pointer): int32
+  {.dynlib: "gdi32.dll", importc: "DeleteDC", cdecl.}
+proc BitBlt*(dst: pointer, x: int32, y: int32, w: int32, h: int32,
+            src: pointer, sx: int32, sy: int32, rop: uint32): int32
+  {.dynlib: "gdi32.dll", importc: "BitBlt", cdecl.}
+proc CreateSolidBrush*(color: uint32): pointer
+  {.dynlib: "gdi32.dll", importc: "CreateSolidBrush", cdecl.}
+proc CreatePen*(style: int32, width: int32, color: uint32): pointer
+  {.dynlib: "gdi32.dll", importc: "CreatePen", cdecl.}
+proc MoveToEx*(dc: pointer, x: int32, y: int32, old: pointer): int32
+  {.dynlib: "gdi32.dll", importc: "MoveToEx", cdecl.}
+proc LineTo*(dc: pointer, x: int32, y: int32): int32
+  {.dynlib: "gdi32.dll", importc: "LineTo", cdecl.}
+proc SetTextColor*(dc: pointer, color: uint32): uint32
+  {.dynlib: "gdi32.dll", importc: "SetTextColor", cdecl.}
+proc SetBkMode*(dc: pointer, mode: int32): int32
+  {.dynlib: "gdi32.dll", importc: "SetBkMode", cdecl.}
+proc TextOutW*(dc: pointer, x: int32, y: int32, text: pointer, len: int32): int32
+  {.dynlib: "gdi32.dll", importc: "TextOutW", cdecl.}
+proc GetTextExtentPoint32W*(dc: pointer, text: pointer, len: int32,
+                           size: ptr SIZE): int32
+  {.dynlib: "gdi32.dll", importc: "GetTextExtentPoint32W", cdecl.}
+proc CreateFontW*(height: int32, width: int32, escapement: int32,
+                 orientation: int32, weight: int32, italic: uint32,
+                 underline: uint32, strikeOut: uint32, charset: uint32,
+                 outPrecision: uint32, clipPrecision: uint32, quality: uint32,
+                 pitch: uint32, face: pointer): pointer
+  {.dynlib: "gdi32.dll", importc: "CreateFontW", cdecl.}
+
+# ---------------------------------------------------------------------------
+# comdlg32: системные диалоги файлов
+# ---------------------------------------------------------------------------
+
+proc GetOpenFileNameW*(ofn: pointer): int32
+  {.dynlib: "comdlg32.dll", importc: "GetOpenFileNameW", cdecl.}
+proc GetSaveFileNameW*(ofn: pointer): int32
+  {.dynlib: "comdlg32.dll", importc: "GetSaveFileNameW", cdecl.}

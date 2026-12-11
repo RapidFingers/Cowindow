@@ -1,0 +1,73 @@
+{.profile: system.}
+
+## GDI-рисование поверх буфера кадра.
+##
+## NimWindow — только оконный слой: кадр рисует внешний рендерер. В порте
+## рендерера нет, поэтому Cowindow даёт минимальный GDI-слой: заливка,
+## рамка, линия и текст. Этого хватает примеру и небольшим утилитам, а
+## тяжёлую графику по-прежнему подключают снаружи через HWND.
+
+import core/mem
+import types
+import wide
+import win32
+
+proc fill*(dc: pointer, r: Rect, c: Color): void =
+  let brush = CreateSolidBrush(colorRef(c))
+  var rc = RECT(left: r.left, top: r.top, right: r.right, bottom: r.bottom)
+  discard FillRect(dc, addr rc, brush)
+  discard DeleteObject(brush)
+
+proc fillRect*(dc: pointer, x: int32, y: int32, w: int32, h: int32,
+               c: Color): void =
+  fill(dc, rect(x, y, w, h), c)
+
+proc frame*(dc: pointer, r: Rect, c: Color): void =
+  let brush = CreateSolidBrush(colorRef(c))
+  var rc = RECT(left: r.left, top: r.top, right: r.right, bottom: r.bottom)
+  discard FrameRect(dc, addr rc, brush)
+  discard DeleteObject(brush)
+
+proc line*(dc: pointer, x1: int32, y1: int32, x2: int32, y2: int32,
+           c: Color): void =
+  let pen = CreatePen(PS_SOLID, 1, colorRef(c))
+  let old = SelectObject(dc, pen)
+  discard MoveToEx(dc, x1, y1, nullPointer())
+  discard LineTo(dc, x2, y2)
+  discard SelectObject(dc, old)
+  discard DeleteObject(pen)
+
+proc text*(dc: pointer, x: int32, y: int32, s: string, c: Color): !void {.propagate.} =
+  let a = cAllocator()
+  let w = toWide(a, s)
+  defer: freeWide(a, w)
+  discard SetTextColor(dc, colorRef(c))
+  discard SetBkMode(dc, TRANSPARENT)
+  discard TextOutW(dc, x, y, w.data, w.units)
+
+proc textWidth*(dc: pointer, s: string): !int32 {.propagate.} =
+  let a = cAllocator()
+  let w = toWide(a, s)
+  defer: freeWide(a, w)
+  var size = SIZE()
+  discard GetTextExtentPoint32W(dc, w.data, w.units, addr size)
+  return size.cx
+
+proc createFont*(size: int32, bold: bool): !pointer {.propagate.} =
+  ## Шрифт Segoe UI заданного размера. Владелец — вызывающий:
+  ## освобождает `deleteFont`.
+  let a = cAllocator()
+  let face = toWide(a, "Segoe UI")
+  defer: freeWide(a, face)
+  var weight = FW_NORMAL
+  if bold:
+    weight = FW_BOLD
+  return CreateFontW(int32(0) - size, 0, 0, 0, weight, 0, 0, 0,
+                     DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, face.data)
+
+proc useFont*(dc: pointer, font: pointer): pointer =
+  ## Выбирает шрифт в DC и возвращает прежний — его возвращают обратно.
+  return SelectObject(dc, font)
+
+proc deleteFont*(font: pointer): void =
+  discard DeleteObject(font)

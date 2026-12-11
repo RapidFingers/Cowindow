@@ -1,0 +1,244 @@
+{.profile: system.}
+
+## Демонстрация Cowindow: окно без системной шапки, свой заголовок,
+## перетаскивание, GDI-кадр, ввод с клавиатуры, буфер обмена.
+
+import core/io
+import core/mem
+import core/string
+import cowindow
+
+const
+  VK_ESCAPE: int32 = 0x1B
+  VK_SPACE: int32 = 0x20
+  VK_C: int32 = 0x43
+  VK_V: int32 = 0x56
+  VK_F1: int32 = 0x70
+
+  HEADER: int32 = 44
+
+proc bgColor(): Color = return rgb(22, 24, 30)
+proc panelColor(): Color = return rgb(32, 36, 46)
+proc accentColor(): Color = return rgb(86, 156, 255)
+proc textColor(): Color = return rgb(232, 236, 244)
+proc mutedColor(): Color = return rgb(150, 158, 172)
+proc lineColor(): Color = return rgb(52, 58, 70)
+proc dangerColor(): Color = return rgb(232, 92, 92)
+
+proc digit(d: int): string =
+  case d:
+  of 0: return "0"
+  of 1: return "1"
+  of 2: return "2"
+  of 3: return "3"
+  of 4: return "4"
+  of 5: return "5"
+  of 6: return "6"
+  of 7: return "7"
+  of 8: return "8"
+  else: return "9"
+
+proc intText(a: Allocator, n: int): string =
+  ## print пишет в stdout, а для GDI нужна строка. Числа здесь небольшие,
+  ## поэтому поразрядная сборка дешевле полноценного форматтера.
+  var x = n
+  if x == 0:
+    return "0"
+  var buf = ""
+  while x > 0:
+    let d = x % 10
+    let merged = concat(a, digit(d), buf) catch:
+      else => return "?"
+    buf.destroy()
+    buf = merged
+    x = x / 10
+  return buf
+
+proc printCoords(dc: pointer, x: int32, y: int32, mx: int32, my: int32): !void {.propagate.} =
+  let a = cAllocator()
+  let s = intText(a, int(mx))
+  defer: s.destroy()
+  let t = intText(a, int(my))
+  defer: t.destroy()
+  text(dc, x, y, s, textColor())
+  text(dc, x + 60, y, t, textColor())
+
+proc printFloat(dc: pointer, x: int32, y: int32, v: float32): !void {.propagate.} =
+  let a = cAllocator()
+  let s = intText(a, int(v))
+  defer: s.destroy()
+  text(dc, x, y, s, textColor())
+
+proc main(): !void {.propagate.} =
+  let a = cAllocator()
+  var win = newBorderlessWindow("Cowindow — демо", 920, 620)
+  defer: win.closeWindow()
+  win.centerWindow()
+
+  let fontTitle = createFont(24, true)
+  defer: deleteFont(fontTitle)
+  let fontBody = createFont(16, false)
+  defer: deleteFont(fontBody)
+  let fontSmall = createFont(13, false)
+  defer: deleteFont(fontSmall)
+
+  var inputLine = ""
+  var pasteText = ""
+  var status = 0          # 0 — нет, 1 — скопировано, 2 — вставлено, 3 — буфер пуст
+  var animate = true
+  var bx: int32 = 120
+  var by: int32 = 190
+  var vx: int32 = 3
+  var vy: int32 = 2
+  var frames = 0
+  var fps = 0
+  var fpsTime = int(tickCount())
+
+  while waitEvents(win, 16):
+    let w = win.clientWidth()
+    let h = win.clientHeight()
+    let mx = mouseX(win)
+    let my = mouseY(win)
+
+    if keyPressed(win, VK_ESCAPE):
+      win.requestClose()
+    if keyPressed(win, VK_F1):
+      setTitleBarVisible(win, not titleBarVisible(win))
+    if keyPressed(win, VK_SPACE):
+      animate = not animate
+    if keyPressed(win, VK_C):
+      if setClipboardText(inputLine):
+        status = 1
+      else:
+        status = 3
+    if keyPressed(win, VK_V):
+      let clip = getClipboardText(a)
+      if clip.len == 0:
+        status = 3
+        clip.destroy()
+      else:
+        pasteText.destroy()
+        pasteText = clip
+        status = 2
+
+    # Своя шапка: правый верхний угол закрывает, остальное тянет окно.
+    if mousePressed(win, 0) and my < HEADER:
+      if mx > w - 56:
+        win.requestClose()
+      else:
+        win.beginDrag()
+
+    let chunk = typedText(a, win)
+    if chunk.len > 0:
+      let merged = concat(a, inputLine, chunk)
+      inputLine.destroy()
+      chunk.destroy()
+      inputLine = merged
+    else:
+      chunk.destroy()
+
+    frames = frames + 1
+    let now = int(tickCount())
+    if now - fpsTime >= 1000:
+      fps = frames * 1000 / (now - fpsTime)
+      frames = 0
+      fpsTime = now
+
+    if animate:
+      bx = bx + vx
+      by = by + vy
+      if bx < 48 or bx > w - 48:
+        vx = 0 - vx
+        bx = bx + vx
+      if by < 168 or by > 360:
+        vy = 0 - vy
+        by = by + vy
+
+    let dc = beginFrame(win)
+    if not isNull(dc):
+      fillRect(dc, 0, 0, w, h, bgColor())
+
+      # --- шапка -----------------------------------------------------------
+      fillRect(dc, 0, 0, w, HEADER, panelColor())
+      fillRect(dc, 0, HEADER - 1, w, 1, lineColor())
+      discard useFont(dc, fontTitle)
+      text(dc, 20, 8, "Cowindow", textColor())
+      discard useFont(dc, fontBody)
+      text(dc, 150, 15, "оконный слой для Convulsions", mutedColor())
+
+      let crossW = textWidth(dc, "×")
+      if mx > w - 56 and my < HEADER:
+        fillRect(dc, w - 56, 0, 56, HEADER, dangerColor())
+        text(dc, w - 28 - crossW / 2, 8, "×", rgb(255, 255, 255))
+      else:
+        text(dc, w - 28 - crossW / 2, 8, "×", mutedColor())
+
+      # --- содержимое ------------------------------------------------------
+      discard useFont(dc, fontTitle)
+      text(dc, 40, 72, "Окно, ввод и кадр", textColor())
+      discard useFont(dc, fontBody)
+      text(dc, 40, 112,
+           "Порт NimWindow: Win32 + GDI, состояние в куче, без глобальных переменных",
+           mutedColor())
+
+      fillRect(dc, 40, 144, w - 80, 232, panelColor())
+      frame(dc, rect(40, 144, w - 80, 232), lineColor())
+      fillRect(dc, bx - 26, by - 26, 52, 52, accentColor())
+
+      # --- показатели ------------------------------------------------------
+      let statX: int32 = 40
+      let statY: int32 = 400
+      fillRect(dc, statX, statY, 260, 96, panelColor())
+      frame(dc, rect(statX, statY, 260, 96), lineColor())
+      discard useFont(dc, fontSmall)
+      text(dc, statX + 14, statY + 12, "мышь", mutedColor())
+      text(dc, statX + 14, statY + 32, "колесо", mutedColor())
+      text(dc, statX + 14, statY + 52, "кадры", mutedColor())
+      text(dc, statX + 14, statY + 72, "анимация", mutedColor())
+
+      discard useFont(dc, fontBody)
+      printCoords(dc, statX + 110, statY + 10, mx, my)
+      printFloat(dc, statX + 110, statY + 30, scrollDelta(win))
+      let fpsText = intText(a, fps)
+      text(dc, statX + 110, statY + 50, fpsText, textColor())
+      fpsText.destroy()
+      if animate:
+        text(dc, statX + 110, statY + 70, "идёт", accentColor())
+      else:
+        text(dc, statX + 110, statY + 70, "пауза", mutedColor())
+
+      # --- ввод ------------------------------------------------------------
+      fillRect(dc, statX + 276, statY, w - statX - 316, 96, panelColor())
+      frame(dc, rect(statX + 276, statY, w - statX - 316, 96), lineColor())
+      discard useFont(dc, fontSmall)
+      text(dc, statX + 290, statY + 12, "ввод (печатайте)", mutedColor())
+      discard useFont(dc, fontBody)
+      var shown = inputLine
+      if shown.len == 0:
+        shown = "…"
+      text(dc, statX + 290, statY + 34, shown, textColor())
+
+      if status == 1:
+        text(dc, statX + 290, statY + 66, "скопировано в буфер", accentColor())
+      elif status == 2:
+        var pv = pasteText
+        if pv.len > 40:
+          pv = "вставлено из буфера"
+        text(dc, statX + 290, statY + 66, pv, accentColor())
+      elif status == 3:
+        text(dc, statX + 290, statY + 66, "буфер пуст или занят", dangerColor())
+      else:
+        text(dc, statX + 290, statY + 66, "C — копировать, V — вставить", mutedColor())
+
+      # --- подвал ----------------------------------------------------------
+      fillRect(dc, 0, h - 40, w, 40, panelColor())
+      fillRect(dc, 0, h - 40, w, 1, lineColor())
+      discard useFont(dc, fontSmall)
+      text(dc, 20, h - 28,
+           "Esc — выход · F1 — системная шапка · Space — пауза · шапка — перетаскивание · края — размер",
+           mutedColor())
+
+      endFrame(win)
+
+  inputLine.destroy()
+  pasteText.destroy()

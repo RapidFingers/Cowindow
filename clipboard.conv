@@ -1,0 +1,60 @@
+{.profile: system.}
+
+## Буфер обмена: только текст (CF_UNICODETEXT).
+##
+## Формат родной для Windows: UTF-16 понимает любое приложение, поэтому
+## конвертация идёт на границе, а наружу отдаётся обычная UTF-8-строка.
+
+import core/mem
+import core/string
+import wide
+import win32
+
+proc getClipboardText*(a: Allocator): string =
+  ## Текст из буфера обмена. Пустая строка — если буфер занят, пуст или
+  ## содержит не текст. Строка принадлежит вызывающему.
+  if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0:
+    return ""
+  if OpenClipboard(nullPointer()) == 0:
+    return ""
+  defer: discard CloseClipboard()
+  let h = GetClipboardData(CF_UNICODETEXT)
+  if isNull(h):
+    return ""
+  let p = cast[ptr uint16](GlobalLock(h))
+  if isNull(p):
+    return ""
+  defer: discard GlobalUnlock(h)
+  let n = wideLen(p)
+  if n <= 0:
+    return ""
+  return fromWide(a, p, n) catch:
+    else => return ""
+
+proc setClipboardText*(text: string): bool =
+  ## Кладёт текст в буфер обмена. false — буфер занят другим приложением
+  ## или память не выделилась; ждать освобождения — не дело окна.
+  let a = cAllocator()
+  let w = toWide(a, text) catch:
+    else => return false
+  defer: freeWide(a, w)
+
+  if OpenClipboard(nullPointer()) == 0:
+    return false
+  defer: discard CloseClipboard()
+  discard EmptyClipboard()
+
+  let h = GlobalAlloc(GMEM_MOVEABLE, uint64(w.bytes))
+  if isNull(h):
+    return false
+  let p = GlobalLock(h)
+  if isNull(p):
+    discard GlobalFree(h)
+    return false
+  memCopy(cast[ptr char](p), cast[ptr char](w.data), w.bytes)
+  discard GlobalUnlock(h)
+  # После успешного SetClipboardData память принадлежит буферу обмена.
+  if isNull(SetClipboardData(CF_UNICODETEXT, h)):
+    discard GlobalFree(h)
+    return false
+  return true
