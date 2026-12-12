@@ -178,7 +178,7 @@ proc main(): !void {.propagate.} =
       text(dc, 40, 72, "Окно, ввод и кадр", textColor())
       discard useFont(dc, fontBody)
       text(dc, 40, 112,
-           "Порт NimWindow: Win32 + GDI, состояние в куче, без глобальных переменных",
+           "Win32 + GDI, состояние в куче, без глобальных переменных",
            mutedColor())
 
       fillRect(dc, 40, 144, w - 80, 232, panelColor())
