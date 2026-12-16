@@ -368,7 +368,7 @@ proc wndProc(hwnd: pointer, msg: uint32, wp: uint64, lp: int64): int64 =
 proc createWindow(title: string, width: int32, height: int32,
                   borderless: bool): !Window {.propagate.} =
   let a = cAllocator()
-  let st = cast[ptr WindowState](try allocZeroedBytes(a, sizeof(WindowState)))
+  let st = cast[ptr WindowState](allocZeroedBytes(a, sizeof(WindowState)))
   st.width = width
   st.height = height
   st.cursor = mcArrow
@@ -376,9 +376,9 @@ proc createWindow(title: string, width: int32, height: int32,
   st.closeRequested = false
 
   let hInst = GetModuleHandleW(nullPointer())
-  var cls = try toWide(a, "CowindowClass")
+  var cls = toWide(a, "CowindowClass")
   defer: freeWide(cls)
-  var titleW = try toWide(a, title)
+  var titleW = toWide(a, title)
   defer: freeWide(titleW)
 
   var wc = WNDCLASSEXW()
